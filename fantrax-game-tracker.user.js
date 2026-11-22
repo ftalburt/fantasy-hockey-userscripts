@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Fantrax Game Tracker
 // @namespace    http://ftalburt.com/
-// @version      1.5.2
+// @version      1.5.3
 // @description  Games played vs the games-played cap, plus a per-day week view of your lineup, on Fantrax matchup and roster pages, optionally counting from Fantrax's expected return dates; edit your own lineups from the Week panel
 // @author       Forrest Talburt
 // @match        https://www.fantrax.com/fantasy/league/*
@@ -68,6 +68,9 @@
  *        games count, Fill and swaps leave him in, "start +N" offers his other games, and he leaves the return-date lines.
  *        Each browser keeps its own "he plays": a tagged player saved active whose games this browser doesn't count gets a
  *        line in the Week panel with a one-click "He plays", and Fill says when it moves a tagged player to reserve.
+ * 1.5.3: that "tagged ... but active" line has "Bench him" (he really is out: moves him to reserve on those days, a pending move
+ *        you save like any other) and a × (hidden for those days until the period ends, in this browser; it comes back only if
+ *        he is set active on another day). When Fill moves a tagged player to reserve, it says to click his game to start him again.
  */
 
 // ---------------------------------------------------------------- logic: constants
@@ -363,6 +366,22 @@ function livePlays(all, leagueId, today) {
   const lg = (all && all[leagueId]) || {}, out = {};
   for (const id of Object.keys(lg)) if (lg[id] && lg[id].until >= today) out[id] = { from: lg[id].from, until: lg[id].until };
   return out;
+}
+// 1.5.3: dismissed "tagged but active" lines, {leagueId: {playerId: {until, days: [day]}}}; a line shows only its days not dismissed.
+function liveHidden(all, leagueId, today) {
+  const lg = (all && all[leagueId]) || {}, out = {};
+  for (const id of Object.keys(lg)) if (lg[id] && lg[id].until >= today && Array.isArray(lg[id].days)) out[id] = { until: lg[id].until, days: lg[id].days.slice() };
+  return out;
+}
+function addHidden(all, leagueId, id, days, until) {
+  const next = Object.assign({}, all || {}), lg = Object.assign({}, next[leagueId] || {}), old = lg[id] && lg[id].until === until ? lg[id].days : [];
+  lg[id] = { until, days: [...new Set(old.concat(days))] };
+  next[leagueId] = lg;
+  return next;
+}
+function visibleUnclaimed(M, list, hidden) {
+  return list.map(u => { const h = hidden && hidden[u.id]; return h ? Object.assign({}, u, { days: u.days.filter(di => !h.days.includes(M.days[di].day)) }) : u; })
+    .filter(u => u.days.length);
 }
 function addPlay(all, leagueId, id, from, until) {
   const next = Object.assign({}, all || {}), lg = Object.assign({}, next[leagueId] || {}), old = lg[id];
@@ -1100,12 +1119,17 @@ function unclaimedText(M, u) {
   return u.name + ' is tagged ' + (FLAG_WORD[row && row.flag] || 'Out') + (date ? ' until ' + dayLabel(date).split(' ')[1] : '') + ' but active ' +
     u.days.map(di => M.days[di].label.split(' ')[0]).join(', ') + ": those games aren't counted in this browser.";
 }
+// 1.5.3: "Bench him" on that line: his slot empties on those days (he goes to reserve). → NEW lineups.
+function benchDays(lineups, id, days) {
+  return lineups.map((L, di) => days.includes(di) ? { s: L.s.map(x => x === id ? null : x), ir: L.ir.slice() } : cloneLineup(L));
+}
 // Fill benches a starter whose game does not count; when that is a tagged player, say so (he may be one you meant to play).
 function taggedBenchNote(M, moves) {
   const names = [...new Set(moves.filter(m => m.out && M.players[m.out] && M.players[m.out].row && M.players[m.out].row.injured && M.players[m.out].row.flag !== 'susp').map(m => m.out))]
     .map(id => M.players[id].name + ' (tagged ' + (FLAG_WORD[M.players[id].row.flag] || 'Out') + ')');
   if (!names.length) return '';
-  return ' Moves ' + names.join(', ') + ' to reserve: if ' + (names.length > 1 ? 'they play' : 'he plays') + ', click "He plays" above first.';
+  // 1.5.3: was 'click "He plays" above first', but that line is gone once Fill benches him (or after its ×); a click on his game starts him and records it
+  return ' Moves ' + names.join(', ') + ' to reserve: if ' + (names.length > 1 ? 'they play, click their games' : 'he plays, click his game') + ' to start ' + (names.length > 1 ? 'them' : 'him') + ' again.';
 }
 // The start part of planClick: seat; else swap out a player who is not counted; else ask which one sits.
 function planStart(M, di, L, N, id) {
@@ -2322,6 +2346,7 @@ const WEEK_CSS = `
 .fgt-x{background:none;border:none;color:#7c8497;font:16px/1 sans-serif;cursor:pointer;padding:0 4px}
 .fgt-x:hover{color:#e5e7eb}
 .fgt-review h4 .fgt-x{float:right}
+.fgt-banner .fgt-x{float:right;color:#fca5a5}
 .fgt-err{font:12px sans-serif;color:#9ca3af;padding:6px 10px;border-top:1px solid #2c3140}
 .fgt-err a{color:#93c5fd;margin-left:6px;cursor:pointer}
 .fgt-banner{margin:0;padding:6px 10px;border-top:1px solid #5c1f24;background:rgba(127,29,29,.25);color:#fecaca;font:12px sans-serif}
@@ -2506,6 +2531,14 @@ function rememberPlay(leagueId, id, from, until) {
   for (const lg of Object.keys(all)) { all[lg] = livePlays(all, lg, today); if (!Object.keys(all[lg]).length) delete all[lg]; }
   try { localStorage.setItem(PLAYS_KEY, JSON.stringify(all)); } catch (e) { /* storage off: the override lasts this page only */ }
   return all[leagueId] || {};
+}
+const HIDDEN_KEY = 'fgt-unclaimed-hidden';
+function readHidden() { try { return JSON.parse(localStorage.getItem(HIDDEN_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function hiddenFor(leagueId) { return liveHidden(readHidden(), leagueId, dayString(new Date())); }
+function rememberHidden(leagueId, id, days, until) {
+  const all = addHidden(readHidden(), leagueId, id, days, until), today = dayString(new Date());
+  for (const lg of Object.keys(all)) { all[lg] = liveHidden(all, lg, today); if (!Object.keys(all[lg]).length) delete all[lg]; }
+  try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(all)); } catch (e) { /* storage off: hidden for this page only */ }
 }
 function returnDatesOn() { try { return localStorage.getItem(RETURN_DATES_KEY) === '1'; } catch (e) { return false; } }
 function setReturnDatesOn(v) { try { localStorage.setItem(RETURN_DATES_KEY, v ? '1' : '0'); } catch (e) { /* private mode */ } }
@@ -3295,7 +3328,16 @@ function notePlays(pl, di) {
 function unclaimedShown() {
   const E = EDIT;
   if (!E.model || !E.route || !E.team || ownTeamState(E.team, E.route, OWN_TEAMS[E.route.leagueId]) !== 'own') return [];
-  return unclaimedStarts(E.model, E.editing ? E.lineups : baseOf(E.model));
+  return visibleUnclaimed(E.model, unclaimedStarts(E.model, E.editing ? E.lineups : baseOf(E.model)), hiddenFor(E.route.leagueId));
+}
+function benchUnclaimed(u) {
+  const M = EDIT.model, days = u.days.map(di => shortDay(M, di)).join(', ');
+  applyLineups(benchDays(EDIT.lineups, u.id, u.days), u.name + ' to reserve ' + days + ': save to send it to Fantrax.');
+}
+function hideUnclaimed(u) {
+  if (!EDIT.route) return;
+  const M = EDIT.model;
+  rememberHidden(EDIT.route.leagueId, u.id, u.days.map(di => M.days[di].day), M.days[M.days.length - 1].day);
 }
 function claimPlay(u) {
   if (!EDIT.route) return;
@@ -3493,7 +3535,9 @@ function buildWeekPanel() {
     // the IR-eligibility banner also read-only, from the lineups the read-only body draws (mock parity #4)
     for (const b of banners(EDIT.model, EDIT.editing ? EDIT.lineups : baseOf(EDIT.model), EDIT.results, EDIT.editing)) kids.push(el('div', { class: 'fgt-banner', text: b }));
     for (const u of unclaimedShown()) kids.push(el('div', { class: 'fgt-banner', 'data-fgt-unclaimed': u.id }, [unclaimedText(EDIT.model, u) + ' ',
-      btn('He plays', '', () => claimPlay(u), { title: 'Count his games from ' + dayName(EDIT.model, u.days[0]) + " to the period's end, in this browser (each browser keeps its own)" })]));
+      btn('He plays', '', () => claimPlay(u), { title: 'Count his games from ' + dayName(EDIT.model, u.days[0]) + " to the period's end, in this browser (each browser keeps its own)" }),
+      ...(EDIT.editing ? [' ', btn('Bench him', '', () => benchUnclaimed(u), Object.assign({ title: 'Move him to reserve on ' + u.days.map(di => dayName(EDIT.model, di)).join(', ') + ' (a pending move: Save sends it)' }, EDIT.saving ? { disabled: '' } : {}))] : []),
+      dismissBtn(() => hideUnclaimed(u))]));
     const pend = buildPendingBar(); if (pend) kids.push(pend);
     // 2026-10-18: save bar, then the toast, then the prompt bar (dock) and the body, then the legend: what a click did and what to
     // answer next sit right above the grid (was: body, toast, save bar, legend)
@@ -3698,7 +3742,7 @@ function start() {
 // ---------------------------------------------------------------- exports / start-up
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { unclaimedStarts, unclaimedText, taggedBenchNote, livePlays, addPlay, tagOnly, playsOverride, blockHoldsTeams, afterWeekRender, REFRESH_HIDDEN_MS, refreshOnShow, touchUI, weekScrollChoice, daysShown, restoreScroll, phoneLayout, WEEK_CSS, PHONE_LANDSCAPE_MQ, badgeOverlap, keptScroll, snapDelta, tapReason, dockOptionTap, todayScrollLeft, defaultWeekView, tooWide, fitTable, matchupNeedsBlock, teamScope, INJURY_ICON_TYPES, FLAG_BY_ICON, GROUP_BY_SC, STATUS_BY_ID, dayString, periodDays, addDays, dayFromIndex, indexFromDay, seasonStart, periodForDay, dayLabel,
+  module.exports = { unclaimedStarts, unclaimedText, benchDays, liveHidden, addHidden, visibleUnclaimed, taggedBenchNote, livePlays, addPlay, tagOnly, playsOverride, blockHoldsTeams, afterWeekRender, REFRESH_HIDDEN_MS, refreshOnShow, touchUI, weekScrollChoice, daysShown, restoreScroll, phoneLayout, WEEK_CSS, PHONE_LANDSCAPE_MQ, badgeOverlap, keptScroll, snapDelta, tapReason, dockOptionTap, todayScrollLeft, defaultWeekView, tooWide, fitTable, matchupNeedsBlock, teamScope, INJURY_ICON_TYPES, FLAG_BY_ICON, GROUP_BY_SC, STATUS_BY_ID, dayString, periodDays, addDays, dayFromIndex, indexFromDay, seasonStart, periodForDay, dayLabel,
     parsePeriodList, parseGamesPerPos, isStartedCell, parseStart, parseGameText, iconTag, rowFlag, parseReturnDate, parseScheduleRows, coveredDays, parseDayStatuses, parseDayLineup, planChunks, applyDayStatuses, statusLabel, statusShort,
     compute, missingStatsDays, formatStatus, isPending, activeGame, activeTitle, effectiveReturnDate, countsGame, explainGroup, explainTeam, formatEffect, offLineup, formatOffLineup, offSections, weekView, buildEditModel, cloneLineup, onRoster, fits, irEligible, irIneligibleKnown, dockOptions, dockQuestion, openOption, nameLinkIn, posTeamKey, headshotId, OPEN_NONE, rebuildNote, gameLine, hasGame, locked, dayLocked, lockWhy, counted, isGoalie, where, bench, fieldMapOf, sameFieldMap, lineupFromFieldMap, changes, seat, arrange, swapsFor, rosterCount, fitRoster, dayErrors, dayWarnings, gameLedger, targetsFor, computeMove, moveKind, planClick, toIR, allGamesPlan, allGamesPill, autoDismissMs, clickToast, saveLabel, saveBarView, gridCellText, legendSpec, extrasRefreshWanted, pendingBarReason, pickTip, startEditing, isWholeSeason, latestGate, pickTarget, ownTeamState, autoEditWanted, statsWanted, saveBarShown, pendingBarShown, overNote, overList, fpgShort, fpgHeader, dayHeadLine, shortTime, fpGameText, isLive, teamOfRow, rankFpg, fpgText, byFpg, suggestions, fillWeek, withoutLockedMoves, savePlan, saveRequests, keepLastShown, dayHref, meterView, meterLineups, dayHeadView, columnBench, benchGame, offRowNote, columnRows, gridCell, gameTag, rosterTags, previewDiff, reviewView, banners, playerName, saveClick, EDIT, syncEdit, pendingCount, editPaused, pendingKey, pendingFrom, reapply, loadPending, savePending, clearPendingDays, shouldRender, isCurrent, rosterKey, parseRoute, renderPerDay,
     api, apiMulti, loadTeam, cachedLoadTeam, clearCache, reuseSchedule, SCHEDULE_REUSE_MS, RETURN_DATES_KEY, returnDatesOn, setReturnDatesOn, PROFILE_TTL_MS, profileMsg, loadReturnTexts, withReturnDates, parseSeasonStats, parseRosterLimits, ownTeamId, isOwnTeam, isDailyLineups, loadEditExtras, fieldMapFromLineup, interpretResponse, lineupMsg, saveDay, saveAll };

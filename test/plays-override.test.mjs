@@ -97,10 +97,34 @@ test('unclaimedStarts: the tag date shows in the text', () => {
   assert.match(T.unclaimedText(D, u), /is tagged Out until \d+\/\d+ but active Wed, Thu, Sat:/);
 });
 
+test('benchDays: Bench him empties his slot on those days only, and the line goes away', () => {
+  const u = T.unclaimedStarts(MS, baseS).find(x => x.id === 'c5');
+  const next = T.benchDays(baseS, 'c5', u.days);
+  u.days.forEach(di => assert.ok(!next[di].s.includes('c5')));
+  assert.deepEqual(next[1], baseS[1]);   // a day not on the line is untouched
+  assert.ok(baseS[u.days[0]].s.includes('c5'));   // the input is not changed
+  assert.ok(!T.unclaimedStarts(MS, next).some(x => x.id === 'c5'));
+});
+
+test('visibleUnclaimed: a dismissed line stays hidden for its days, and returns for a new day', () => {
+  const u = T.unclaimedStarts(MS, baseS).find(x => x.id === 'c5'), end = MS.days[6].day, day = di => MS.days[di].day;
+  let all = T.addHidden({}, 'L', 'c5', u.days.map(day), end);
+  assert.deepEqual(T.visibleUnclaimed(MS, [u], T.liveHidden(all, 'L', day(2))), []);
+  const more = Object.assign({}, u, { days: [1].concat(u.days) });   // set active on a day not dismissed: only that day shows
+  assert.deepEqual(T.visibleUnclaimed(MS, [more], T.liveHidden(all, 'L', day(2))).map(x => x.days), [[1]]);
+  assert.deepEqual(T.liveHidden(all, 'L', '9999-12-31'), {});   // past the period's end: forgotten
+  assert.deepEqual(T.visibleUnclaimed(MS, [u], T.liveHidden(all, 'other', day(2))).length, 1);   // per league
+  all = T.addHidden(all, 'L', 'c5', [day(1)], end);
+  assert.deepEqual(T.liveHidden(all, 'L', day(2)).c5.days.sort(), u.days.map(day).concat(day(1)).sort());
+});
+
 test('Fill names a tagged player it benches', () => {
   const sg = T.suggestions(MS, baseS, 5);
   assert.ok(sg.moves.some(m => m.out === 'c5'));
-  assert.match(sg.msg, /Luca Ferris \(tagged Out\) to reserve: if he plays, click "He plays" above first\./);
+  assert.match(sg.msg, /Luca Ferris \(tagged Out\) to reserve: if he plays, click his game to start him again\./);
+  const pl = T.planClick(MS, 5, sg.L, 'c5');   // 1.5.3: what the note says works: a click on his benched game starts him as "he plays"
+  assert.equal(pl.plays, 'c5');
+  assert.ok(pl.k === 'move' || pl.k === 'pick');
   const plain = T.suggestions(MS, baseS, 4);   // Fri: benches a healthy player only
   assert.doesNotMatch(plain.msg, /tagged/);
 });
