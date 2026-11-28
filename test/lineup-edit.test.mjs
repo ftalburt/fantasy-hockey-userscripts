@@ -1915,17 +1915,35 @@ test('dock: a blocked choice under touch says why and its tap does not move', ()
     assert.equal(T.EDIT.toast, o.why + '.');
   } finally { Object.assign(T.EDIT, saved); }
 });
-test('afterWeekRender: on touch a new message line comes into view (the Grid is a page long on a phone); not with a mouse, not for the same text', () => {
+test('afterWeekRender: a tap never scrolls a message or the prompt bar into view (1.5.4: it jumped the page to the panel top)', () => {
   const prevMM = globalThis.matchMedia, saved = { pkey: T.EDIT.pkey, view: T.EDIT.view, scrolledFor: T.EDIT.scrolledFor };
-  const mkPanel = text => { const toast = { textContent: text, scrolled: 0, scrollIntoView() { this.scrolled++; } };
-    return { toast, querySelector: q => q === '.fgt-toast' ? (text ? toast : null) : null }; };
+  const mk = () => ({ scrolled: 0, scrollIntoView() { this.scrolled++; } });
+  const toast = Object.assign(mk(), { textContent: 'Locked: his game started.' }), dock = mk();
+  const panel = { querySelector: q => q === '.fgt-toast' ? toast : q === '[data-fgt="dock"]' ? dock : null };
   try {
-    globalThis.matchMedia = q => ({ matches: q === '(hover:none)' });
-    let p = mkPanel('Locked: his game started.'); T.afterWeekRender(p, false, ''); assert.equal(p.toast.scrolled, 1);
-    p = mkPanel('Locked: his game started.'); T.afterWeekRender(p, false, 'Locked: his game started.'); assert.equal(p.toast.scrolled, 0);
-    globalThis.matchMedia = () => ({ matches: false });
-    p = mkPanel('Locked: his game started.'); T.afterWeekRender(p, false, ''); assert.equal(p.toast.scrolled, 0);
+    for (const touch of [true, false]) {
+      globalThis.matchMedia = q => ({ matches: touch && q === '(hover:none)' });
+      T.afterWeekRender(panel);
+    }
+    assert.equal(toast.scrolled, 0); assert.equal(dock.scrolled, 0);
   } finally { if (prevMM === undefined) delete globalThis.matchMedia; else globalThis.matchMedia = prevMM; Object.assign(T.EDIT, saved); }
+});
+test('tapShift: the tapped cell goes back to where it was on screen; the grid when the cell is gone; nothing when stale', () => {
+  const a = { sel: '[data-g2="2|9"]', cellTop: 400, bodyTop: 150, at: 1000 };
+  assert.equal(T.tapShift(a, 460, 210, 1200), 60);        // the prompt bar opened above: the page scrolls down by its height
+  assert.equal(T.tapShift(a, 340, 90, 1200), -60);        // it closed: back up
+  assert.equal(T.tapShift(a, null, 90, 1200), -60);       // a prompt-bar button (gone after the redraw): the grid's own position
+  assert.equal(T.tapShift({ ...a, cellTop: null }, 460, 210, 1200), 60);
+  assert.equal(T.tapShift(a, 460, 210, 1000 + 1501), 0);  // a later redraw (the 5-minute refresh) is not the tap's
+  assert.equal(T.tapShift(null, 460, 210, 1200), 0);
+  assert.equal(T.tapShift({ sel: null, cellTop: null, bodyTop: null, at: 1000 }, null, null, 1200), 0);
+});
+test('tapCellSelector: Grid cells by data-g2, Columns cells by data-click, anything else none', () => {
+  const node = attrs => ({ closest: () => attrs && { hasAttribute: k => k in attrs, getAttribute: k => attrs[k] } });
+  assert.equal(T.tapCellSelector(node({ 'data-g2': '3|123' })), '[data-g2="3|123"]');
+  assert.equal(T.tapCellSelector(node({ 'data-click': '1|C' })), '[data-click="1|C"]');
+  assert.equal(T.tapCellSelector(node(null)), null);
+  assert.equal(T.tapCellSelector(null), null);
 });
 
 test('weekScrollChoice: Pinned unless Page was chosen', () => {

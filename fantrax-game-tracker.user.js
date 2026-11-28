@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Fantrax Game Tracker
 // @namespace    http://ftalburt.com/
-// @version      1.5.3
+// @version      1.5.4
 // @description  Games played vs the games-played cap, plus a per-day week view of your lineup, on Fantrax matchup and roster pages, optionally counting from Fantrax's expected return dates; edit your own lineups from the Week panel
 // @author       Forrest Talburt
 // @match        https://www.fantrax.com/fantasy/league/*
@@ -71,6 +71,7 @@
  * 1.5.3: that "tagged ... but active" line has "Bench him" (he really is out: moves him to reserve on those days, a pending move
  *        you save like any other) and a × (hidden for those days until the period ends, in this browser; it comes back only if
  *        he is set active on another day). When Fill moves a tagged player to reserve, it says to click his game to start him again.
+ * 1.5.4: on a phone a tap in the Week panel no longer jumps the page up to the panel's top: the tapped cell stays where it was.
  */
 
 // ---------------------------------------------------------------- logic: constants
@@ -2688,7 +2689,7 @@ function badgeOverlap(textRects, t) {
 }
 // 1.5.0 (phones): a narrow panel opens on today, once per team, period and view; after that the user's own scroll position stands.
 function todayScrollLeft(cols, todayIndex) { return todayIndex < 0 ? 0 : Math.max(0, cols[todayIndex].left - cols[0].left); }
-function afterWeekRender(panel, hadDock, prevToast) {
+function afterWeekRender(panel) {
   const b = panel.querySelector('.fgt-wkbody');
   if (b && phoneLayout(b) && EDIT.scrolledFor !== EDIT.pkey + '|' + EDIT.view) {
     const cells = Array.from(b.querySelectorAll(EDIT.view === 'grid' ? 'thead th:not(.fgt-whoh)' : '.fgt-col'));
@@ -2709,12 +2710,47 @@ function afterWeekRender(panel, hadDock, prevToast) {
       const dx = snapDelta(days.map(d => d.getBoundingClientRect().left), names.getBoundingClientRect().right, b.scrollLeft, b.scrollWidth - b.clientWidth);
       if (dx || dy) b.scrollTo({ left: b.scrollLeft + dx, top: b.scrollTop + dy, behavior: 'smooth' });
     });
-  // the prompt bar sits above the grid (2026-10-18); on a touch screen bring it into view when it opens
-  const dock = panel.querySelector('[data-fgt="dock"]');
-  if (dock && !hadDock && touchUI()) dock.scrollIntoView({ block: 'nearest' });
-  // so is a new message (a tap's reason): the panel is a page long on a phone and the message line sits above the grid
-  const toast = panel.querySelector('.fgt-toast');
-  if (toast && touchUI() && toast.textContent !== prevToast) toast.scrollIntoView({ block: 'nearest' });
+  // 1.5.4 (Forrest 2026-11-27): a tap no longer scrolls the page. Up to 1.5.3 a touch screen brought the prompt bar (when it
+  // opened) and each new message into view; both sit above the grid, so a move jumped the page up to the panel's top and the
+  // next tap meant scrolling back down. Now the tapped cell stays where it was on screen (the grid, when the tapped button is
+  // gone, e.g. in the prompt bar), however much the bar or the message line above it grew or shrank.
+  if (touchUI()) {
+    keepTapAnchor(panel);
+    if (typeof panel.addEventListener === 'function') panel.addEventListener('click', e => { TAP.anchor = tapAnchor(panel, e.target); }, true);
+  }
+}
+// The last tap in the panel: which cell, and where it and the grid were on screen. A redraw within TAP_ANCHOR_MS puts it back.
+const TAP = { anchor: null }, TAP_ANCHOR_MS = 1500;
+function tapCellSelector(node) {
+  const c = node && node.closest && node.closest('[data-g2],[data-click]');
+  if (!c) return null;
+  return c.hasAttribute('data-g2') ? '[data-g2="' + c.getAttribute('data-g2') + '"]' : '[data-click="' + c.getAttribute('data-click') + '"]';
+}
+function tapAnchor(panel, target) {
+  const sel = tapCellSelector(target), cell = sel && panel.querySelector(sel), body = panel.querySelector('.fgt-wkbody');
+  return { sel, cellTop: cell ? cell.getBoundingClientRect().top : null, bodyTop: body ? body.getBoundingClientRect().top : null, at: Date.now() };
+}
+// How far to scroll the page so the anchor is back where it was: the tapped cell if it is still drawn, else the grid. 0 when stale.
+function tapShift(anchor, cellTop, bodyTop, now) {
+  if (!anchor || now - anchor.at > TAP_ANCHOR_MS) return 0;
+  if (anchor.cellTop !== null && cellTop !== null) return Math.round(cellTop - anchor.cellTop);
+  if (anchor.bodyTop !== null && bodyTop !== null) return Math.round(bodyTop - anchor.bodyTop);
+  return 0;
+}
+// The element that scrolls the page around the panel: the nearest scrolling ancestor, else the document.
+function pageScroller(node) {
+  for (let n = node && node.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+    const oy = getComputedStyle(n).overflowY;
+    if ((oy === 'auto' || oy === 'scroll' || oy === 'overlay') && n.scrollHeight > n.clientHeight) return n;
+  }
+  return document.scrollingElement || document.documentElement;
+}
+function keepTapAnchor(panel) {
+  const a = TAP.anchor; TAP.anchor = null;
+  if (!a || typeof document === 'undefined' || typeof panel.querySelector !== 'function') return;
+  const cell = a.sel && panel.querySelector(a.sel), body = panel.querySelector('.fgt-wkbody');
+  const dy = tapShift(a, cell ? cell.getBoundingClientRect().top : null, body ? body.getBoundingClientRect().top : null, Date.now());
+  if (dy) pageScroller(panel).scrollTop += dy;
 }
 // Every redraw (the panel is in the page by now): first how many days show, since the day widths follow from it, then the kept offsets.
 // Restoring first put a 4-day phone's offset on the default 3-day widths; setting the count then moved the days under it, and each
@@ -2761,10 +2797,10 @@ function rerenderWeek() {
   const root = document.querySelector(SEL.rosterRoot), old = root && root.querySelector('[data-fgt="week"]');
   if (!old || !EDIT.team) return;
   EDIT.now = new Date(); rebuildModel();   // locks follow the clock between loads
-  const pos = keptScroll(old), hadDock = !!old.querySelector('[data-fgt="dock"]'), oldToast = old.querySelector('.fgt-toast'), panel = buildWeekPanel();
+  const pos = keptScroll(old), panel = buildWeekPanel();
   old.replaceWith(panel);
   restoreScroll(panel, pos);
-  afterWeekRender(panel, hadDock, oldToast ? oldToast.textContent : '');
+  afterWeekRender(panel);
   armDismiss();
 }
 // Undo snapshots are the stored pending moves (not slot arrays), so an undo after a refresh is re-applied like any other refresh.
@@ -3554,12 +3590,12 @@ function buildWeekPanel() {
 function renderWeek(root, host, route, team, key, now, opts, fresh) {
   ensureWeekStyle();
   syncEdit(route, team, key, now, opts, fresh);
-  const prev = root.querySelector('[data-fgt="week"]'), pos = keptScroll(prev), hadDock = !!(prev && prev.querySelector('[data-fgt="dock"]')), prevToast = prev && prev.querySelector('.fgt-toast');
+  const prev = root.querySelector('[data-fgt="week"]'), pos = keptScroll(prev);
   removeOwn(root, 'week');
   const panel = buildWeekPanel();
   host.appendChild(panel);
   restoreScroll(panel, pos);
-  afterWeekRender(panel, hadDock, prevToast ? prevToast.textContent : '');
+  afterWeekRender(panel);
   armDismiss();
   if (autoEditWanted(EDIT) || statsWanted(EDIT)) startEditing();   // 2026-10-18: the extras load by themselves (editable on the user's own team only)
   else if (extrasRefreshWanted(EDIT, fresh)) refreshExtras();
@@ -3742,7 +3778,7 @@ function start() {
 // ---------------------------------------------------------------- exports / start-up
 
 if (typeof module !== 'undefined' && module.exports) {
-  module.exports = { unclaimedStarts, unclaimedText, benchDays, liveHidden, addHidden, visibleUnclaimed, taggedBenchNote, livePlays, addPlay, tagOnly, playsOverride, blockHoldsTeams, afterWeekRender, REFRESH_HIDDEN_MS, refreshOnShow, touchUI, weekScrollChoice, daysShown, restoreScroll, phoneLayout, WEEK_CSS, PHONE_LANDSCAPE_MQ, badgeOverlap, keptScroll, snapDelta, tapReason, dockOptionTap, todayScrollLeft, defaultWeekView, tooWide, fitTable, matchupNeedsBlock, teamScope, INJURY_ICON_TYPES, FLAG_BY_ICON, GROUP_BY_SC, STATUS_BY_ID, dayString, periodDays, addDays, dayFromIndex, indexFromDay, seasonStart, periodForDay, dayLabel,
+  module.exports = { tapShift, tapCellSelector, unclaimedStarts, unclaimedText, benchDays, liveHidden, addHidden, visibleUnclaimed, taggedBenchNote, livePlays, addPlay, tagOnly, playsOverride, blockHoldsTeams, afterWeekRender, REFRESH_HIDDEN_MS, refreshOnShow, touchUI, weekScrollChoice, daysShown, restoreScroll, phoneLayout, WEEK_CSS, PHONE_LANDSCAPE_MQ, badgeOverlap, keptScroll, snapDelta, tapReason, dockOptionTap, todayScrollLeft, defaultWeekView, tooWide, fitTable, matchupNeedsBlock, teamScope, INJURY_ICON_TYPES, FLAG_BY_ICON, GROUP_BY_SC, STATUS_BY_ID, dayString, periodDays, addDays, dayFromIndex, indexFromDay, seasonStart, periodForDay, dayLabel,
     parsePeriodList, parseGamesPerPos, isStartedCell, parseStart, parseGameText, iconTag, rowFlag, parseReturnDate, parseScheduleRows, coveredDays, parseDayStatuses, parseDayLineup, planChunks, applyDayStatuses, statusLabel, statusShort,
     compute, missingStatsDays, formatStatus, isPending, activeGame, activeTitle, effectiveReturnDate, countsGame, explainGroup, explainTeam, formatEffect, offLineup, formatOffLineup, offSections, weekView, buildEditModel, cloneLineup, onRoster, fits, irEligible, irIneligibleKnown, dockOptions, dockQuestion, openOption, nameLinkIn, posTeamKey, headshotId, OPEN_NONE, rebuildNote, gameLine, hasGame, locked, dayLocked, lockWhy, counted, isGoalie, where, bench, fieldMapOf, sameFieldMap, lineupFromFieldMap, changes, seat, arrange, swapsFor, rosterCount, fitRoster, dayErrors, dayWarnings, gameLedger, targetsFor, computeMove, moveKind, planClick, toIR, allGamesPlan, allGamesPill, autoDismissMs, clickToast, saveLabel, saveBarView, gridCellText, legendSpec, extrasRefreshWanted, pendingBarReason, pickTip, startEditing, isWholeSeason, latestGate, pickTarget, ownTeamState, autoEditWanted, statsWanted, saveBarShown, pendingBarShown, overNote, overList, fpgShort, fpgHeader, dayHeadLine, shortTime, fpGameText, isLive, teamOfRow, rankFpg, fpgText, byFpg, suggestions, fillWeek, withoutLockedMoves, savePlan, saveRequests, keepLastShown, dayHref, meterView, meterLineups, dayHeadView, columnBench, benchGame, offRowNote, columnRows, gridCell, gameTag, rosterTags, previewDiff, reviewView, banners, playerName, saveClick, EDIT, syncEdit, pendingCount, editPaused, pendingKey, pendingFrom, reapply, loadPending, savePending, clearPendingDays, shouldRender, isCurrent, rosterKey, parseRoute, renderPerDay,
     api, apiMulti, loadTeam, cachedLoadTeam, clearCache, reuseSchedule, SCHEDULE_REUSE_MS, RETURN_DATES_KEY, returnDatesOn, setReturnDatesOn, PROFILE_TTL_MS, profileMsg, loadReturnTexts, withReturnDates, parseSeasonStats, parseRosterLimits, ownTeamId, isOwnTeam, isDailyLineups, loadEditExtras, fieldMapFromLineup, interpretResponse, lineupMsg, saveDay, saveAll };
